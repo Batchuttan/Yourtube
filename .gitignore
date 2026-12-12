@@ -1,0 +1,14 @@
+node_modules/
+.next/
+.vercel/
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+dist/
+build/
+coverage/
+*.log
+server/uploads/*.mp4
+server/uploads/call-files/
+server/uploads/recordings/
