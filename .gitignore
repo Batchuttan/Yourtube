@@ -9,6 +9,5 @@ dist/
 build/
 coverage/
 *.log
-server/uploads/*.mp4
-server/uploads/call-files/
-server/uploads/recordings/
+server/uploads/call-files/*
+server/uploads/recordings/*

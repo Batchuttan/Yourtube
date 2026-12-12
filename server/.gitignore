@@ -1,10 +1,7 @@
 node_modules/
 .env
-.env.local
-uploads/*.mp4
+.env.*
+!.env.example
+.vercel
 uploads/call-files/*
 uploads/recordings/*
-
-
-.vercel
-.env*
