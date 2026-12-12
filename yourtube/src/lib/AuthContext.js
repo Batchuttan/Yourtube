@@ -26,6 +26,8 @@ export const UserProvider = ({ children }) => {
   const [otpInput, setOtpInput] = useState("");
   const [trustDays, setTrustDays] = useState(30);
   const [resendCooldown, setResendCooldown] = useState(0);
+  const [otpSubmitting, setOtpSubmitting] = useState(false);
+  const [otpErrorMsg, setOtpErrorMsg] = useState("");
   const { setTheme } = useTheme();
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const openLoginModal = () => setIsLoginModalOpen(true);
@@ -124,7 +126,9 @@ export const UserProvider = ({ children }) => {
   };
 
   const handleResendOtp = async () => {
-    if (resendCooldown > 0) return;
+    if (resendCooldown > 0 || otpSubmitting) return;
+    setOtpErrorMsg("");
+    setOtpSubmitting(true);
     try {
       const payload = {
         email: tempData.email,
@@ -133,13 +137,17 @@ export const UserProvider = ({ children }) => {
       };
       await axiosInstance.post("/user/login", payload);
       setResendCooldown(60);
-      alert("A new OTP has been sent.");
     } catch (error) {
-      alert("Failed to resend OTP.");
+      setOtpErrorMsg(error?.response?.data?.message || "Failed to resend OTP.");
+    } finally {
+      setOtpSubmitting(false);
     }
   };
 
   const submitOtp = async () => {
+    if (otpSubmitting || !otpInput.trim()) return;
+    setOtpErrorMsg("");
+    setOtpSubmitting(true);
     try {
       const response = await axiosInstance.post("/user/verify-otp", {
         email: tempData.email,
@@ -160,7 +168,12 @@ export const UserProvider = ({ children }) => {
       setOtpRequired(false);
       setOtpInput("");
     } catch (error) {
-      alert("Invalid OTP or expired. Check your email or backend terminal for the latest OTP.");
+      setOtpErrorMsg(
+        error?.response?.data?.message ||
+          "Invalid or expired OTP. Please check your inbox and Spam/Junk folder."
+      );
+    } finally {
+      setOtpSubmitting(false);
     }
   };
 
@@ -305,22 +318,18 @@ export const UserProvider = ({ children }) => {
 
   const handleManualLogin = async (identifier) => {
     if (!identifier?.trim()) return;
-    try {
-      const deviceId = localStorage.getItem("deviceId");
-      const isEmail = identifier.includes("@");
-      const payload = {
-        email: isEmail ? identifier.trim() : undefined,
-        mobile: !isEmail ? identifier.trim() : undefined,
-        name: identifier.split("@")[0],
-        image: "https://github.com/shadcn.png",
-        deviceId,
-      };
-      const response = await axiosInstance.post("/user/login", payload);
-      await handleLoginResponse(response);
-    } catch (error) {
-      console.error(error);
-      alert("Login failed.");
-    }
+    const deviceId = localStorage.getItem("deviceId");
+    const isEmail = identifier.includes("@");
+    const payload = {
+      email: isEmail ? identifier.trim() : undefined,
+      mobile: !isEmail ? identifier.trim() : undefined,
+      name: identifier.split("@")[0],
+      image: "https://github.com/shadcn.png",
+      deviceId,
+    };
+    const response = await axiosInstance.post("/user/login", payload);
+    await handleLoginResponse(response);
+    return response.data;
   };
 
   return (
@@ -343,10 +352,10 @@ export const UserProvider = ({ children }) => {
     >
       {children}
       {otpRequired && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-          <div className="bg-white dark:bg-gray-900 p-6 rounded-lg w-96 shadow-xl text-black dark:text-white border dark:border-gray-800">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-white dark:bg-gray-900 p-6 rounded-lg w-full max-w-sm shadow-xl text-black dark:text-white border dark:border-gray-800">
             <h2 className="text-xl font-bold mb-2">Security Verification</h2>
-            <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+            <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">
               We detected a new login context (New Browser, Device, IP, or
               City/State). An OTP has been sent to your registered{" "}
               {tempData?.email
@@ -354,13 +363,26 @@ export const UserProvider = ({ children }) => {
                 : `mobile (${tempData?.mobile})`}
               .
             </p>
+            {tempData?.email && (
+              <p className="text-xs text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/50 rounded px-2.5 py-1.5 mb-3">
+                Sent from <strong>YourTube Security</strong>. If you don&apos;t see it in Inbox, please check your <strong>Spam / Junk</strong> or <strong>Promotions</strong> folder.
+              </p>
+            )}
             <input
               type="text"
               placeholder="Enter 6-digit OTP"
               value={otpInput}
               onChange={(e) => setOtpInput(e.target.value)}
-              className="w-full border dark:border-gray-700 bg-transparent p-2 rounded mb-4 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && otpInput.trim() && !otpSubmitting) {
+                  submitOtp();
+                }
+              }}
+              className="w-full border dark:border-gray-700 bg-transparent p-2 rounded mb-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
+            {otpErrorMsg && (
+              <p className="text-xs text-red-600 dark:text-red-400 mb-3">{otpErrorMsg}</p>
+            )}
             <div className="mb-4">
               <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">
                 Trust this device/browser for:
@@ -379,15 +401,17 @@ export const UserProvider = ({ children }) => {
             <div className="flex justify-between items-center mt-2">
               <button
                 onClick={handleResendOtp}
-                disabled={resendCooldown > 0}
-                className={`text-sm ${resendCooldown > 0 ? "text-gray-400" : "text-blue-500 hover:text-blue-600"} focus:outline-none`}
+                disabled={resendCooldown > 0 || otpSubmitting}
+                className={`text-sm ${resendCooldown > 0 || otpSubmitting ? "text-gray-400" : "text-blue-500 hover:text-blue-600"} focus:outline-none`}
               >
                 {resendCooldown > 0 ? `Resend OTP in ${resendCooldown}s` : "Resend OTP"}
               </button>
               <div className="flex gap-2">
                 <button
+                  disabled={otpSubmitting}
                   onClick={() => {
                     setOtpRequired(false);
+                    setOtpErrorMsg("");
                     setTempData(null);
                     logout();
                   }}
@@ -396,10 +420,11 @@ export const UserProvider = ({ children }) => {
                   Cancel
                 </button>
                 <button
+                  disabled={otpSubmitting || !otpInput.trim()}
                   onClick={submitOtp}
-                  className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
+                  className="px-4 py-2 bg-blue-600 disabled:opacity-50 text-white rounded hover:bg-blue-700"
                 >
-                  Verify
+                  {otpSubmitting ? "Verifying..." : "Verify"}
                 </button>
               </div>
             </div>

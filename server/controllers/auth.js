@@ -64,46 +64,60 @@ const isNonRoutableTestEmail = (email = "") => {
 const sendOtpEmail = async (email, otp) => {
   if (isNonRoutableTestEmail(email)) {
     console.log(`[Test Email Skipped] OTP for ${email} logged only (${otp})`);
-    return;
+    return { delivered: false, skipped: true };
   }
 
   console.log("\n\n=== OTP for " + email + " is: " + otp + " ===\n\n");
 
+  if (
+    !process.env.EMAIL_USER ||
+    process.env.EMAIL_USER === "your_email@gmail.com" ||
+    !process.env.EMAIL_PASS ||
+    process.env.EMAIL_PASS === "your_app_password"
+  ) {
+    console.warn(
+      "Gmail credentials are set to placeholders in server/.env. Use the OTP printed above in the terminal, or update EMAIL_USER and EMAIL_PASS with your Gmail App Password."
+    );
+    return { delivered: false, skipped: true };
+  }
+
+  const transporter = nodemailer.createTransport({
+    service: "gmail",
+    auth: {
+      user: process.env.EMAIL_USER,
+      pass: process.env.EMAIL_PASS,
+    },
+  });
+
+  const mailOptions = {
+    from: `"YourTube Security" <${process.env.EMAIL_USER}>`,
+    replyTo: process.env.EMAIL_USER,
+    to: email,
+    subject: `Your YourTube Login Verification Code: ${otp}`,
+    text:
+      `Your YourTube verification code is: ${otp}\n\n` +
+      `This one-time code expires in 10 minutes.\n` +
+      `If you did not try to sign in, you can safely ignore this email.`,
+    html: `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px; background-color: #ffffff; color: #111827;">
+        <h2 style="margin: 0 0 8px; font-size: 20px; color: #dc2626;">YourTube Security Verification</h2>
+        <p style="margin: 0 0 18px; font-size: 14px; color: #4b5563;">Use the verification code below to finish signing in to your YourTube account:</p>
+        <div style="background-color: #f3f4f6; border-radius: 8px; padding: 16px; text-align: center; margin-bottom: 18px;">
+          <span style="font-size: 32px; font-weight: 700; letter-spacing: 6px; color: #111827; font-family: monospace;">${otp}</span>
+        </div>
+        <p style="margin: 0 0 8px; font-size: 13px; color: #6b7280;">This code expires in <strong>10 minutes</strong>. Do not share it with anyone.</p>
+        <p style="margin: 0; font-size: 12px; color: #9ca3af;">If you did not request this sign-in attempt, you can ignore this email.</p>
+      </div>
+    `,
+  };
+
   try {
-    if (
-      !process.env.EMAIL_USER ||
-      process.env.EMAIL_USER === "your_email@gmail.com" ||
-      !process.env.EMAIL_PASS ||
-      process.env.EMAIL_PASS === "your_app_password"
-    ) {
-      console.warn(
-        "Gmail credentials are set to placeholders in server/.env. Use the OTP printed above in the terminal, or update EMAIL_USER and EMAIL_PASS with your Gmail App Password."
-      );
-      return;
-    }
-
-    const transporter = nodemailer.createTransport({
-      service: "gmail",
-      auth: {
-        user: process.env.EMAIL_USER,
-        pass: process.env.EMAIL_PASS,
-      },
-    });
-
-    const mailOptions = {
-      from: process.env.EMAIL_USER,
-      to: email,
-      subject: "Security Verification - Your OTP",
-      text:
-        "Hello,\n\nWe detected a new login context for your account.\nYour OTP for login is: " +
-        otp +
-        "\n\nThis OTP is valid for 10 minutes.\n\nIf you didn't request this, please ignore this email.",
-    };
-
-    await transporter.sendMail(mailOptions);
-    console.log("OTP Email sent successfully to", email);
+    const info = await transporter.sendMail(mailOptions);
+    console.log("OTP Email sent successfully to", email, "msgId:", info?.messageId);
+    return { delivered: true, messageId: info?.messageId };
   } catch (error) {
-    console.error("Error sending OTP email:", error.message);
+    console.error("Error sending OTP email to", email, ":", error.message);
+    throw error;
   }
 };
 
@@ -302,11 +316,15 @@ export const login = async (req, res) => {
 
   try {
     let existingUser = null;
-    if (mobile) {
-      existingUser = await users.findOne({ mobile });
-    }
-    if (!existingUser && email) {
+    if (email) {
       existingUser = await users.findOne({ email });
+    }
+    if (!existingUser && mobile) {
+      const mobileCandidate = await users.findOne({ mobile });
+      // Do not hijack an unrelated account that already owns a different email
+      if (mobileCandidate && (!email || !mobileCandidate.email || mobileCandidate.email === email)) {
+        existingUser = mobileCandidate;
+      }
     }
     const currentDeviceId = deviceId || clientDeviceId || crypto.randomBytes(16).toString("hex");
 
@@ -458,20 +476,42 @@ export const login = async (req, res) => {
           });
         }
 
-        const otp = crypto.randomInt(100000, 1000000).toString();
-        existingUser.otp = otp;
-        existingUser.otpExpires = new Date(Date.now() + 10 * 60000);
+        const nowMs = Date.now();
+        const msLeft = existingUser.otpExpires ? new Date(existingUser.otpExpires).getTime() - nowMs : 0;
+        const elapsedMs = 10 * 60000 - msLeft;
+        const canReuseOtp = Boolean(existingUser.otp && msLeft > 60000 && elapsedMs < 45000);
+        const isRapidDoubleClick = Boolean(existingUser.otp && msLeft > 60000 && elapsedMs >= 0 && elapsedMs < 12000);
 
-        // Append immutable log record for this attempt
-        loginRecord.status = "Pending OTP";
-        existingUser.loginHistory.push(loginRecord);
+        const otp = canReuseOtp
+          ? existingUser.otp
+          : crypto.randomInt(100000, 1000000).toString();
+        existingUser.otp = otp;
+        existingUser.otpExpires = new Date(nowMs + 10 * 60000);
+
+        // Avoid redundant bursts of loginHistory/emails on accidental double-clicks within 12s
+        if (!isRapidDoubleClick) {
+          loginRecord.status = "Pending OTP";
+          existingUser.loginHistory.push(loginRecord);
+        }
         await existingUser.save();
 
-        if (deliveryEmail) await sendOtpEmail(deliveryEmail, otp);
-        else if (mobile) await sendOtpMobile(mobile, otp);
+        if (!isRapidDoubleClick) {
+          if (deliveryEmail) {
+            try {
+              await sendOtpEmail(deliveryEmail, otp);
+            } catch (mailErr) {
+              return res.status(502).json({
+                message: `Could not deliver OTP email to ${deliveryEmail}: ${mailErr.message}`,
+              });
+            }
+          } else if (mobile) {
+            await sendOtpMobile(mobile, otp);
+          }
+        }
 
         return res.status(200).json({
           requiresOtp: true,
+          reused: isRapidDoubleClick,
           message: deliveryEmail
             ? `OTP sent to ${deliveryEmail}`
             : "OTP sent to registered mobile",

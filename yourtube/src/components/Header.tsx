@@ -379,24 +379,45 @@ const Header = ({ onToggleSidebar }: HeaderProps) => {
                   type="email"
                   placeholder="Enter your email address"
                   value={loginIdentifier}
+                  disabled={authBusy}
                   onChange={(e) => setLoginIdentifier(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && loginIdentifier.trim()) {
-                      handleManualLogin(loginIdentifier);
-                      setIsLoginModalOpen(false);
+                  onKeyDown={async (e) => {
+                    if (e.key === "Enter" && loginIdentifier.trim() && !authBusy) {
+                      setAuthBusy(true);
+                      try {
+                        const res = await handleManualLogin(loginIdentifier);
+                        setIsLoginModalOpen(false);
+                        if (res?.requiresOtp) {
+                          toast.success(`OTP sent to ${res.email || loginIdentifier.trim()}`);
+                        }
+                      } catch (err: any) {
+                        toast.error(err?.response?.data?.message || err?.message || "Failed to sign in.");
+                      } finally {
+                        setAuthBusy(false);
+                      }
                     }
                   }}
                   className="bg-gray-50 dark:bg-[#121212] border-gray-300 dark:border-[#383838]"
                 />
                 <Button
-                  disabled={!loginIdentifier.trim()}
-                  onClick={() => {
-                    handleManualLogin(loginIdentifier);
-                    setIsLoginModalOpen(false);
+                  disabled={authBusy || !loginIdentifier.trim()}
+                  onClick={async () => {
+                    setAuthBusy(true);
+                    try {
+                      const res = await handleManualLogin(loginIdentifier);
+                      setIsLoginModalOpen(false);
+                      if (res?.requiresOtp) {
+                        toast.success(`OTP sent to ${res.email || loginIdentifier.trim()}`);
+                      }
+                    } catch (err: any) {
+                      toast.error(err?.response?.data?.message || err?.message || "Failed to sign in.");
+                    } finally {
+                      setAuthBusy(false);
+                    }
                   }}
                   className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-full font-medium cursor-pointer"
                 >
-                  Continue with Email
+                  {authBusy ? "Sending OTP..." : "Continue with Email"}
                 </Button>
               </div>
             )}
